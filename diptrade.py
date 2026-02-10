@@ -398,7 +398,7 @@ class OKXOptimizedAdapter(OptimizedExchangeAdapter):
         return None
     
     @st.cache_data(ttl=300)
-    def get_oi_history(self, limit=6):
+    def get_oi_history(_self, limit=6):
         """Open Interest via REST (tidak sering berubah)"""
         try:
             r = requests.get(
