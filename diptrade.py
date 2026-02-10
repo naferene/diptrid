@@ -315,8 +315,6 @@ class OptimizedExchangeAdapter:
     
     def get_data_via_rest_fallback(self, exchange_name):
         """Fallback ke REST API jika WebSocket gagal"""
-        # Implementasi REST fallback seperti sebelumnya
-        # Dipanggil hanya jika WebSocket gagal
         pass
 
 class OKXOptimizedAdapter(OptimizedExchangeAdapter):
@@ -326,8 +324,8 @@ class OKXOptimizedAdapter(OptimizedExchangeAdapter):
         self.rest_base_url = "https://www.okx.com"
         self.pair_symbol = f"{base_asset}-USDT-SWAP"
         
-    @st.cache_data(ttl=30)  # Cache 30 detik untuk REST fallback
-    def get_candles_rest(_self, pair_symbol, limit=96):
+    @st.cache_data(ttl=30)
+    def get_candles_rest(_self, pair_symbol, limit=48):
         """REST fallback untuk candles"""
         try:
             r = requests.get(
@@ -339,7 +337,7 @@ class OKXOptimizedAdapter(OptimizedExchangeAdapter):
         except Exception:
             return []
     
-    @st.cache_data(ttl=15)  # Cache 15 detik untuk REST fallback  
+    @st.cache_data(ttl=15)
     def get_ticker_rest(_self, pair_symbol):
         """REST fallback untuk ticker"""
         try:
@@ -352,16 +350,13 @@ class OKXOptimizedAdapter(OptimizedExchangeAdapter):
         except Exception:
             return None
     
-    def get_candles(self, limit=96):
+    def get_candles(self, limit=48):
         """Prioritaskan WebSocket, fallback ke REST"""
         ws_success, ws_data = self.get_data_via_websocket(self.name)
         if ws_success and ws_data and "data" in ws_data:
-            # Process WebSocket candle data
             candle_data = self._process_ws_candle_data(ws_data)
             if candle_data:
                 return candle_data
-        
-        # Fallback to REST
         return self.get_candles_rest(self.pair_symbol, limit)
     
     def get_ticker(self):
@@ -371,21 +366,16 @@ class OKXOptimizedAdapter(OptimizedExchangeAdapter):
             ticker_data = self._process_ws_ticker_data(ws_data)
             if ticker_data:
                 return ticker_data
-        
-        # Fallback to REST
         return self.get_ticker_rest(self.pair_symbol)
     
     def _process_ws_candle_data(self, ws_data):
-        """Process WebSocket candle data"""
-        # Implementasi parsing data candle dari WebSocket
-        # Ini adalah contoh sederhana
         if "arg" in ws_data and ws_data["arg"]["channel"] == "candle15m":
             candle = ws_data.get("data", [])
             if candle:
-                return [candle[0]]  # Return sebagai list untuk compatibility
+                return [candle[0]]
+        return None
     
     def _process_ws_ticker_data(self, ws_data):
-        """Process WebSocket ticker data"""
         if "arg" in ws_data and ws_data["arg"]["channel"] == "tickers":
             ticker = ws_data.get("data", [])
             if ticker:
@@ -399,11 +389,11 @@ class OKXOptimizedAdapter(OptimizedExchangeAdapter):
     
     @st.cache_data(ttl=300)
     def get_oi_history(_self, limit=6):
-        """Open Interest via REST (tidak sering berubah)"""
+        """Open Interest via REST"""
         try:
             r = requests.get(
-                f"{self.rest_base_url}/api/v5/public/open-interest-history",
-                params={"instId": self.pair_symbol, "period": "15m", "limit": limit},
+                f"{_self.rest_base_url}/api/v5/public/open-interest-history",
+                params={"instId": _self.pair_symbol, "period": "15m", "limit": limit},
                 timeout=5
             ).json()
             return r.get("data", [])
@@ -419,9 +409,71 @@ class BinanceOptimizedAdapter(OptimizedExchangeAdapter):
         self.name = "Binance"
         self.rest_base_url = "https://fapi.binance.com"
         self.pair_symbol = f"{base_asset}USDT"
+        self.oi_available = False  # Flag bahwa OI tidak tersedia
     
-    # Implementasi serupa untuk Binance
-    # ... (kode Binance adapter yang dioptimalkan)
+    @st.cache_data(ttl=30)
+    def get_candles_rest(_self, pair_symbol, limit=48):
+        """REST fallback untuk candles"""
+        try:
+            r = requests.get(
+                f"{_self.rest_base_url}/fapi/v1/klines",
+                params={"symbol": pair_symbol, "interval": "15m", "limit": limit},
+                timeout=3
+            ).json()
+            
+            # Konversi format Binance ke format OKX-like
+            converted = []
+            for candle in r:
+                if len(candle) >= 6:
+                    vol_quote = float(candle[7]) if len(candle) > 7 else float(candle[5]) * float(candle[4])
+                    converted.append([
+                        str(candle[0]),
+                        candle[1], candle[2], candle[3], candle[4],
+                        candle[5], "", str(vol_quote), "1"
+                    ])
+            return converted
+        except Exception:
+            return []
+    
+    @st.cache_data(ttl=15)
+    def get_ticker_rest(_self, pair_symbol):
+        """REST fallback untuk ticker"""
+        try:
+            r = requests.get(
+                f"{_self.rest_base_url}/fapi/v1/ticker/24hr",
+                params={"symbol": pair_symbol},
+                timeout=3
+            ).json()
+            
+            if "volume" in r:
+                return {
+                    "volCcy24h": str(float(r["quoteVolume"])),
+                    "last": r["lastPrice"],
+                    "high24h": r["highPrice"],
+                    "low24h": r["lowPrice"]
+                }
+            return None
+        except Exception:
+            return None
+    
+    def get_candles(self, limit=48):
+        """Binance via REST (WebSocket kurang stabil)"""
+        return self.get_candles_rest(self.pair_symbol, limit)
+    
+    def get_ticker(self):
+        """Binance via REST"""
+        return self.get_ticker_rest(self.pair_symbol)
+    
+    @st.cache_data(ttl=300)
+    def get_oi_history(_self, limit=6):
+        """
+        Binance tidak menyediakan OI history.
+        Return list kosong untuk menandakan data tidak tersedia.
+        """
+        return []
+    
+    def get_instrument_info(self):
+        return f"Binance Futures: {self.pair_symbol} (No OI History)"
 
 class BybitOptimizedAdapter(OptimizedExchangeAdapter):
     def __init__(self, base_asset: str):
@@ -430,8 +482,87 @@ class BybitOptimizedAdapter(OptimizedExchangeAdapter):
         self.rest_base_url = "https://api.bybit.com"
         self.pair_symbol = f"{base_asset}USDT"
     
-    # Implementasi serupa untuk Bybit
-    # ... (kode Bybit adapter yang dioptimalkan)
+    @st.cache_data(ttl=30)
+    def get_candles_rest(_self, pair_symbol, limit=48):
+        """REST fallback untuk candles"""
+        try:
+            r = requests.get(
+                f"{_self.rest_base_url}/v5/market/kline",
+                params={
+                    "category": "linear",
+                    "symbol": pair_symbol,
+                    "interval": "15",
+                    "limit": limit
+                },
+                timeout=3
+            ).json()
+            
+            if r.get("retCode") == 0:
+                converted = []
+                for candle in r["result"]["list"]:
+                    converted.append([
+                        candle[0], candle[1], candle[2], candle[3], candle[4],
+                        candle[5], "", candle[6], "1"
+                    ])
+                return converted
+            return []
+        except Exception:
+            return []
+    
+    @st.cache_data(ttl=15)
+    def get_ticker_rest(_self, pair_symbol):
+        """REST fallback untuk ticker"""
+        try:
+            r = requests.get(
+                f"{_self.rest_base_url}/v5/market/tickers",
+                params={"category": "linear", "symbol": pair_symbol},
+                timeout=3
+            ).json()
+            
+            if r.get("retCode") == 0 and len(r["result"]["list"]) > 0:
+                ticker = r["result"]["list"][0]
+                return {
+                    "volCcy24h": ticker["turnover24h"],
+                    "last": ticker["lastPrice"],
+                    "high24h": ticker["highPrice24h"],
+                    "low24h": ticker["lowPrice24h"]
+                }
+            return None
+        except Exception:
+            return None
+    
+    def get_candles(self, limit=48):
+        """Bybit via REST"""
+        return self.get_candles_rest(self.pair_symbol, limit)
+    
+    def get_ticker(self):
+        """Bybit via REST"""
+        return self.get_ticker_rest(self.pair_symbol)
+    
+    @st.cache_data(ttl=300)
+    def get_oi_history(_self, limit=6):
+        """Bybit OI history"""
+        try:
+            r = requests.get(
+                f"{_self.rest_base_url}/v5/market/open-interest",
+                params={
+                    "category": "linear",
+                    "symbol": _self.pair_symbol,
+                    "interval": "15min",
+                    "limit": limit
+                },
+                timeout=5
+            ).json()
+            
+            if r.get("retCode") == 0:
+                return [{"oi": str(item["openInterest"]), "ts": item["timestamp"]} 
+                       for item in r["result"]["list"]]
+            return []
+        except Exception:
+            return []
+    
+    def get_instrument_info(self):
+        return f"Bybit Linear: {self.pair_symbol}"
 
 # ==================================================
 # PARALLEL EXCHANGE MANAGER - BARU
@@ -446,7 +577,7 @@ class ParallelExchangeManager:
         self._init_adapters()
         self.available_exchanges = {}
         self.last_check = 0
-        self.check_interval = 60  # Detik antara pengecekan
+        self.check_interval = 60
     
     def _init_adapters(self):
         """Initialize adapters"""
@@ -460,13 +591,14 @@ class ParallelExchangeManager:
         """Check satu exchange (untuk parallel execution)"""
         adapter = self.adapters[exchange_name]
         try:
-            # Coba WebSocket terlebih dahulu
-            ws_success, _ = adapter.get_data_via_websocket(exchange_name)
-            if ws_success:
-                return exchange_name, {"status": "AVAILABLE", "adapter": adapter}
+            # Coba WebSocket terlebih dahulu (khusus OKX)
+            if exchange_name == "OKX":
+                ws_success, _ = adapter.get_data_via_websocket(exchange_name)
+                if ws_success:
+                    return exchange_name, {"status": "AVAILABLE", "adapter": adapter}
             
             # Fallback: coba REST API cepat
-            ticker = adapter.get_ticker_rest(adapter.pair_symbol) if hasattr(adapter, 'get_ticker_rest') else None
+            ticker = adapter.get_ticker()
             if ticker:
                 return exchange_name, {"status": "AVAILABLE", "adapter": adapter}
             
@@ -485,13 +617,11 @@ class ParallelExchangeManager:
         
         # Gunakan ThreadPoolExecutor untuk parallel checking
         with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
-            # Submit semua tasks
             future_to_exchange = {
                 executor.submit(self.check_exchange_parallel, exchange): exchange 
                 for exchange in self.adapters.keys()
             }
             
-            # Collect results
             for future in concurrent.futures.as_completed(future_to_exchange):
                 exchange_name, result = future.result()
                 self.available_exchanges[exchange_name] = result
@@ -510,7 +640,6 @@ class ParallelExchangeManager:
             if exchange in available and available[exchange]["status"] == "AVAILABLE":
                 return exchange, available[exchange]["adapter"]
         
-        # Jika tidak ada, coba yang pertama tersedia
         for exchange, info in available.items():
             if info["status"] == "AVAILABLE":
                 return exchange, info["adapter"]
@@ -521,7 +650,6 @@ class ParallelExchangeManager:
         """Ambil data dengan cepat dari exchange yang tersedia"""
         if preferred_exchange and preferred_exchange in self.adapters:
             adapter = self.adapters[preferred_exchange]
-            # Coba langsung dengan adapter pilihan
             try:
                 ticker = adapter.get_ticker()
                 if ticker:
@@ -529,7 +657,6 @@ class ParallelExchangeManager:
             except:
                 pass
         
-        # Jika preferred gagal, gunakan yang terbaik
         exchange_name, adapter = self.get_best_exchange_fast()
         if exchange_name and adapter:
             try:
@@ -742,7 +869,7 @@ with tab_context:
     st.caption("WebSocket • Parallel Processing • Fast Fallback")
     
     # ------------------------------
-    # LABEL TRANSLATION
+    # LABEL TRANSLATION (DENGAN LABEL BARU)
     # ------------------------------
     LABEL_ID = {
         "ABOVE_USUAL": "Volume di atas kebiasaan",
@@ -756,12 +883,16 @@ with tab_context:
         "OI_BUILDING": "Posisi futures sedang dibangun",
         "OI_UNWINDING": "Posisi futures sedang ditutup",
         "OI_INERT": "Minat futures stagnan",
+        "OI_UNAVAILABLE": "Data Open Interest tidak tersedia",
 
         "ACCUMULATION_LIKE": "Indikasi akumulasi",
         "HEALTHY_PARTICIPATION": "Partisipasi sehat",
         "EXIT_LIKE": "Indikasi distribusi / exit",
         "LOW_ENGAGEMENT": "Partisipasi rendah",
-        "MIXED": "Perilaku campuran"
+        "MIXED": "Perilaku campuran",
+        "ACCUMULATION_LIKE_NO_OI": "Indikasi akumulasi (tanpa konfirmasi OI)",
+        "HEALTHY_PARTICIPATION_NO_OI": "Partisipasi sehat (tanpa konfirmasi OI)",
+        "MIXED_NO_OI_CONFIRMATION": "Perilaku campuran (konfirmasi OI tidak tersedia)"
     }
     
     # ------------------------------
@@ -860,6 +991,10 @@ with tab_context:
             exchange_name = selected_exchange
             adapter = exchange_manager.adapters[exchange_name]
     
+    # Tampilkan warning untuk Binance
+    if exchange_name == "Binance":
+        st.warning("⚠️ **Catatan**: Binance tidak menyediakan data Open Interest history. Analisis berdasarkan Volume dan Volatilitas saja.")
+    
     # ------------------------------
     # FAST DATA FETCHING
     # ------------------------------
@@ -867,15 +1002,9 @@ with tab_context:
     def fetch_market_data_fast(_adapter, _exchange_name, _base_asset):
         """Fetch data dengan caching singkat"""
         try:
-            # Coba ambil data dengan prioritas WebSocket
             ticker = _adapter.get_ticker()
-            
-            # Untuk candles, gunakan REST dengan cache lebih lama
-            candles = _adapter.get_candles(limit=48)  # Hanya 12 jam data
-            
-            # OI data tidak perlu sering update
+            candles = _adapter.get_candles(limit=48)
             oi_hist = _adapter.get_oi_history(limit=6)
-            
             return candles, ticker, oi_hist
         except Exception as e:
             st.error(f"Error fetching data: {e}")
@@ -891,7 +1020,7 @@ with tab_context:
     st.caption(f"📊 Sumber: {adapter.get_instrument_info()}")
     
     # ------------------------------
-    # DATA PROCESSING (SAMA)
+    # DATA PROCESSING (DENGAN HANDLING OI_UNAVAILABLE)
     # ------------------------------
     df = pd.DataFrame(
         candles,
@@ -928,8 +1057,8 @@ with tab_context:
     else:
         rv_label = "NORMAL"
     
-    # Open Interest Momentum
-    if oi_hist:
+    # Open Interest Momentum (DENGAN HANDLING OI_UNAVAILABLE)
+    if oi_hist and len(oi_hist) > 0:
         oi_df = pd.DataFrame(oi_hist)
         if "oi" in oi_df.columns:
             oi_df["oi"] = oi_df["oi"].astype(float)
@@ -947,7 +1076,8 @@ with tab_context:
         else:
             oi_label = "OI_INERT"
     else:
-        oi_label = "OI_INERT"
+        # KASUS BARU: OI data tidak tersedia
+        oi_label = "OI_UNAVAILABLE"
     
     # Time Context
     now = now_wib()
@@ -962,8 +1092,18 @@ with tab_context:
     else:
         session = "Off-hours"
     
-    # Market Behavior
-    if rv_label == "ABOVE_USUAL" and rvol_label == "COMPRESSED" and oi_label == "OI_BUILDING":
+    # Market Behavior (DENGAN HANDLING OI_UNAVAILABLE)
+    if oi_label == "OI_UNAVAILABLE":
+        # Tanpa data OI, kita hanya bisa analisis berdasarkan volume dan volatilitas
+        if rv_label == "ABOVE_USUAL" and rvol_label == "COMPRESSED":
+            behavior = "ACCUMULATION_LIKE_NO_OI"
+        elif rv_label == "ABOVE_USUAL" and rvol_label == "EXPANDING":
+            behavior = "HEALTHY_PARTICIPATION_NO_OI"
+        elif rv_label == "BELOW_USUAL":
+            behavior = "LOW_ENGAGEMENT"
+        else:
+            behavior = "MIXED_NO_OI_CONFIRMATION"
+    elif rv_label == "ABOVE_USUAL" and rvol_label == "COMPRESSED" and oi_label == "OI_BUILDING":
         behavior = "ACCUMULATION_LIKE"
     elif rv_label == "ABOVE_USUAL" and rvol_label == "EXPANDING" and oi_label == "OI_BUILDING":
         behavior = "HEALTHY_PARTICIPATION"
@@ -1080,6 +1220,9 @@ Open Interest menurun → rawan whipsaw.
 **Minat futures stagnan**  
 Tidak ada konfirmasi partisipasi.
 
+**Data Open Interest tidak tersedia**  
+Exchange tidak menyediakan data historis Open Interest.
+
 ---
 
 ### Interpretasi Perilaku Pasar
@@ -1087,8 +1230,14 @@ Tidak ada konfirmasi partisipasi.
 **Indikasi akumulasi**  
 Volume naik, range sempit, OI naik.
 
+**Indikasi akumulasi (tanpa konfirmasi OI)**  
+Volume naik, range sempit, namun data OI tidak tersedia.
+
 **Partisipasi sehat**  
 Volume & volatilitas naik seimbang.
+
+**Partisipasi sehat (tanpa konfirmasi OI)**  
+Volume & volatilitas naik seimbang, namun data OI tidak tersedia.
 
 **Indikasi distribusi / exit**  
 OI turun, rawan fake move.
@@ -1098,6 +1247,9 @@ Edge kecil, lebih baik menunggu.
 
 **Perilaku campuran**  
 Tidak ada konteks dominan.
+
+**Perilaku campuran (konfirmasi OI tidak tersedia)**  
+Tidak ada konteks dominan, dan data OI tidak tersedia untuk konfirmasi.
 """)
 
 
